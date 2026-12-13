@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>配信管理コンソール（教材・架空データ）</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;line-height:1.7}
+label{display:block;margin:8px 0}input,select,button{font:inherit;padding:4px 8px}
+pre{background:#f3f4f6;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<h1>配信管理コンソール（教材・架空データ）</h1>
+<section>
+<h2>ログイン</h2>
+<form id="login">
+<label>利用者ID <input name="login_id" value="op_yamada" required></label>
+<label>パスワード <input name="password" type="password" autocomplete="off" required></label>
+<button>ログイン</button> <button type="button" id="logout">ログアウト</button>
+</form>
+</section>
+<section>
+<h2>配信リスト</h2>
+<button type="button" id="reload">表示を更新</button>
+<pre id="overview">未ログイン</pre>
+</section>
+<section>
+<h2>CSV出力</h2>
+<form id="export">
+<label>配信リスト <input name="list_id" value="L-101" required></label>
+<label>用途 <select name="purpose"><option value="delivery_check">配信結果の確認</option><option value="unsubscribe_sync">配信停止の反映</option></select></label>
+<button>CSVを出力</button>
+</form>
+<pre id="result"></pre>
+</section>
+<script>
+const $ = (id) => document.getElementById(id);
+const post = (url, data, headers = {}) =>
+  fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(data) });
+async function reload() {
+  const r = await fetch("/api/admin/overview");
+  $("overview").textContent = `HTTP ${r.status}\n` + JSON.stringify(await r.json(), null, 2);
+}
+$("login").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await post("/api/login", Object.fromEntries(new FormData(e.target)));
+  e.target.password.value = "";
+  reload();
+});
+$("logout").addEventListener("click", async () => { await post("/api/logout", {}); reload(); });
+$("reload").addEventListener("click", reload);
+$("export").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const r = await post("/api/exports/recipients", Object.fromEntries(new FormData(e.target)));
+  $("result").textContent = `HTTP ${r.status}\n` + (await r.text());
+});
+reload();
+</script>
+</body>
+</html>

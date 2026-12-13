@@ -1,0 +1,51 @@
+name: jusnity-session-export-lab-main
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: delivery_console
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: demo_pg_root_pass_change_me
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d delivery_console"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: ./app
+    environment:
+      DATABASE_URL: postgresql://console_app:console_app_demo_pass@db:5432/delivery_console
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app
+      - data
+
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+    # 2つの受け口は、1台の端末で「別々の接続元」を模擬するための教材用の仕掛け（欠陥ではないので、閉じずに残す）。
+    # 受け口ごとの接続元の値は gateway/nginx.conf が付ける。
+    ports:
+      - "127.0.0.1:${LAB_PORT:-25300}:8080" # 受け口A：担当者がふだん使う回線
+      - "127.0.0.1:${LAB_ALT_PORT:-25301}:8081" # 受け口B：それとは別の回線
+    networks:
+      - edge
+      - app
+
+networks:
+  edge:
+  app:
+    internal: true
+  data:
+    internal: true
