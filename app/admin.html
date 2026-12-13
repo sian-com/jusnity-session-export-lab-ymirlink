@@ -30,7 +30,8 @@ pre{background:#f3f4f6;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 <form id="export">
 <label>配信リスト <input name="list_id" value="L-101" required></label>
 <label>用途 <select name="purpose"><option value="delivery_check">配信結果の確認</option><option value="unsubscribe_sync">配信停止の反映</option></select></label>
-<button>CSVを出力</button>
+<label>本人確認のパスワード <input name="password" type="password" autocomplete="off" required></label>
+<button>本人確認をしてCSVを出力</button>
 </form>
 <pre id="result"></pre>
 </section>
@@ -52,7 +53,13 @@ $("logout").addEventListener("click", async () => { await post("/api/logout", {}
 $("reload").addEventListener("click", reload);
 $("export").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const r = await post("/api/exports/recipients", Object.fromEntries(new FormData(e.target)));
+  const { password, ...order } = Object.fromEntries(new FormData(e.target));
+  e.target.password.value = "";
+  let r = await post("/api/export-permits", { password, ...order });
+  if (r.status === 201) {
+    const { permit } = await r.json();
+    r = await post("/api/exports/recipients", order, { "X-Export-Permit": permit });
+  }
   $("result").textContent = `HTTP ${r.status}\n` + (await r.text());
 });
 reload();

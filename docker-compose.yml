@@ -1,4 +1,4 @@
-name: jusnity-session-export-lab-main
+name: jusnity-session-export-lab-solution
 
 services:
   db:
@@ -21,6 +21,7 @@ services:
     build: ./app
     environment:
       DATABASE_URL: postgresql://console_app:console_app_demo_pass@db:5432/delivery_console
+      SESSION_LOG_KEY: demo_session_log_key_change_me
     depends_on:
       db:
         condition: service_healthy

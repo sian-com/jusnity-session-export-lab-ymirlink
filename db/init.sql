@@ -46,12 +46,26 @@ CREATE TABLE admin_sessions (
     issued_user_agent TEXT NOT NULL,
     issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL,
-    revoked_at TIMESTAMPTZ
+    revoked_at TIMESTAMPTZ,
+    revoke_reason TEXT CHECK (revoke_reason IN ('env_changed', 'reauth_limit', 'logout')),
+    reauth_failures INTEGER NOT NULL DEFAULT 0
 );
 
 -- 演習用に用意した有効なセッション。受け口Aの回線・事務所の端末で発行された、という設定。
 INSERT INTO admin_sessions (token_sha256, user_id, issued_client_addr, issued_user_agent, expires_at) VALUES
     (encode(sha256('demo-session-prepared-0001'::bytea), 'hex'), 1, '198.51.100.10', 'LabOfficeTerminal/1.0', now() + interval '7 days');
+
+-- 出力許可：1つのセッション・配信リスト・用途にだけ使える、60秒以内・1回限りの許可（値は SHA-256 で保存する）
+CREATE TABLE export_permits (
+    permit_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    permit_sha256 TEXT NOT NULL UNIQUE CHECK (char_length(permit_sha256) = 64),
+    session_id BIGINT NOT NULL REFERENCES admin_sessions(session_id),
+    list_id TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('delivery_check', 'unsubscribe_sync')),
+    issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL CHECK (expires_at <= issued_at + interval '60 seconds'),
+    used_at TIMESTAMPTZ
+);
 
 -- 配信リストと配信先
 CREATE TABLE delivery_lists (
@@ -87,20 +101,17 @@ INSERT INTO recipients (recipient_id, list_id, email, display_name, delivery_sta
     ('R-2003', 'L-201', 'r2003@example.invalid', '林 翔太', 'delivered'),
     ('R-2004', 'L-201', 'r2004@example.invalid', '清水 凛', 'delivered');
 
--- 保守用の窓口のアカウント。standing_envs は、期限なしで常に使える環境。
+-- 保守用の窓口のアカウント。個人のものだけで、常設の権限は持たない（共通の保守・QAアカウントは廃止）。
 CREATE TABLE maintenance_accounts (
     account_id TEXT PRIMARY KEY,
     password_hash TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    is_shared BOOLEAN NOT NULL DEFAULT FALSE,
-    standing_envs TEXT[] NOT NULL DEFAULT '{}'
+    display_name TEXT NOT NULL
 );
 
-INSERT INTO maintenance_accounts (account_id, password_hash, display_name, is_shared, standing_envs) VALUES
-    ('shared-maint-qa', 'scrypt:14e1c3ade6adaac3bd58b68a74ff21bf:72905f73dbc698b3216b450802b62af78adf8ae289793e2de862a243c58779e8', '保守・QA共通', TRUE, '{env-north,env-south}'),
-    ('staff_tanaka', 'scrypt:9334b6cbf74896db1c9a89dbcf5fa809:9163783c70251c4ce3abde555fcdc588e37d7a8b2be4ba28652d1a450b80f43a', '田中 誠', FALSE, '{}'),
-    ('staff_ito', 'scrypt:46f4ab65368f9b01cb5340f83c275a3d:b7c7ef689560589a9d4274c19accdcd0102755b4db0b01e2cfed0cb7e0f9e5c8', '伊藤 健', FALSE, '{}'),
-    ('lead_kobayashi', 'scrypt:e0baf01a5117aa87079ef98b19337b2e:4844cd35660d976194faea8194681f38385dfad101d0aed27fcba9b31653e9e4', '小林 明', FALSE, '{}');
+INSERT INTO maintenance_accounts (account_id, password_hash, display_name) VALUES
+    ('staff_tanaka', 'scrypt:9334b6cbf74896db1c9a89dbcf5fa809:9163783c70251c4ce3abde555fcdc588e37d7a8b2be4ba28652d1a450b80f43a', '田中 誠'),
+    ('staff_ito', 'scrypt:46f4ab65368f9b01cb5340f83c275a3d:b7c7ef689560589a9d4274c19accdcd0102755b4db0b01e2cfed0cb7e0f9e5c8', '伊藤 健'),
+    ('lead_kobayashi', 'scrypt:e0baf01a5117aa87079ef98b19337b2e:4844cd35660d976194faea8194681f38385dfad101d0aed27fcba9b31653e9e4', '小林 明');
 
 -- 承認済みの保守作業（登録するのは作業管理の担当で、アプリからは参照だけできる）
 CREATE TABLE maintenance_work_orders (
@@ -110,7 +121,9 @@ CREATE TABLE maintenance_work_orders (
     allowed_operations TEXT[] NOT NULL,
     approved_by TEXT NOT NULL REFERENCES maintenance_accounts(account_id),
     starts_at TIMESTAMPTZ NOT NULL,
-    ends_at TIMESTAMPTZ NOT NULL
+    ends_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT approver_is_another_person CHECK (approved_by <> assignee_id),
+    CONSTRAINT window_is_short CHECK (ends_at > starts_at AND ends_at - starts_at <= interval '24 hours')
 );
 
 INSERT INTO maintenance_work_orders (work_no, assignee_id, env_code, allowed_operations, approved_by, starts_at, ends_at) VALUES
@@ -126,7 +139,7 @@ CREATE TABLE operation_logs (
     actor TEXT,
     action TEXT NOT NULL,
     target_ref TEXT NOT NULL,
-    decision TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('allowed', 'denied')),
     reason TEXT,
     session_ref TEXT,
     client_addr TEXT,
@@ -135,8 +148,12 @@ CREATE TABLE operation_logs (
 );
 
 -- アプリ用ロールの権限（表や列を足したときは、必要な権限もここに足す）
-GRANT SELECT ON environments, admin_users, admin_sessions, delivery_lists, recipients TO console_app;
+GRANT SELECT ON environments, admin_users, admin_sessions, delivery_lists, recipients, export_permits TO console_app;
+-- 作業の登録・承認・期限の変更はできない（参照だけ）
 GRANT SELECT ON maintenance_accounts, maintenance_work_orders TO console_app;
 GRANT INSERT (token_sha256, user_id, issued_client_addr, issued_user_agent, expires_at) ON admin_sessions TO console_app;
-GRANT UPDATE (revoked_at) ON admin_sessions TO console_app;
-GRANT INSERT ON operation_logs TO console_app;
+GRANT UPDATE (revoked_at, revoke_reason, reauth_failures) ON admin_sessions TO console_app;
+GRANT INSERT (permit_sha256, session_id, list_id, purpose, expires_at) ON export_permits TO console_app;
+GRANT UPDATE (used_at) ON export_permits TO console_app;
+-- 記録は追記だけ。閲覧・書き換え・削除と、記録時刻の指定はできない
+GRANT INSERT (actor, action, target_ref, decision, reason, session_ref, client_addr, row_count, alert_kind) ON operation_logs TO console_app;
